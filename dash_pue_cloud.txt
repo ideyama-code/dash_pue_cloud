@@ -1,0 +1,146 @@
+import dash
+from dash import dcc, html
+import plotly.graph_objs as go
+import pandas as pd
+import requests
+
+# Definir a lista de valores de PUE
+pue_values = [1.1, 1.2, 1.5, 2.0]
+
+# Função para obter a taxa de câmbio atualizada do dólar para o real brasileiro
+def get_exchange_rate():
+    url = "https://api.exchangerate-api.com/v4/latest/USD"
+    response = requests.get(url)
+    if response.status_code == 200:
+        data = response.json()
+        return data["rates"]["BRL"]
+    else:
+        raise Exception("Erro ao obter a taxa de câmbio")
+
+# Função para calcular o custo da energia e as emissões de carbono
+def calculate_energy_cost_and_emissions(pue, power_consumption_idle, power_consumption_full_load, usage_profile, hours_per_month, cost_per_kwh, carbon_emission_factor, exchange_rate):
+    avg_power_consumption_watts = (power_consumption_idle * usage_profile["idle"] +
+                                   power_consumption_full_load * usage_profile["full_load"])
+    power_consumption_kwh = avg_power_consumption_watts / 1000
+    total_energy_kwh = power_consumption_kwh * hours_per_month * pue
+    total_cost_usd = total_energy_kwh * cost_per_kwh
+    total_carbon_emissions = power_consumption_kwh * carbon_emission_factor
+    total_cost_brl = total_cost_usd * exchange_rate
+    return total_cost_brl, total_carbon_emissions
+
+# Dados fictícios para diferentes provedores
+instances_data = {
+    'AWS': {
+        't2.micro': {"idle": 5, "full_load": 10, "usage": {"idle": 0.5, "full_load": 0.5}},
+        't3.medium': {"idle": 10, "full_load": 20, "usage": {"idle": 0.3, "full_load": 0.7}}
+    },
+    'Azure': {
+        'B1s': {"idle": 6, "full_load": 12, "usage": {"idle": 0.4, "full_load": 0.6}},
+        'D2s_v3': {"idle": 11, "full_load": 22, "usage": {"idle": 0.3, "full_load": 0.7}}
+    },
+    'Google Cloud': {
+        'n1-standard-1': {"idle": 7, "full_load": 14, "usage": {"idle": 0.5, "full_load": 0.5}},
+        'n2-standard-2': {"idle": 12, "full_load": 24, "usage": {"idle": 0.4, "full_load": 0.6}}
+    },
+    'Oracle Cloud': {
+        'VM.Standard.E2.1.Micro': {"idle": 5, "full_load": 11, "usage": {"idle": 0.5, "full_load": 0.5}},
+        'VM.Standard2.4': {"idle": 12, "full_load": 25, "usage": {"idle": 0.4, "full_load": 0.6}}
+    },
+    'Huawei Cloud': {
+        's3.large.2': {"idle": 6, "full_load": 13, "usage": {"idle": 0.4, "full_load": 0.6}},
+        's6.large.4': {"idle": 11, "full_load": 23, "usage": {"idle": 0.3, "full_load": 0.7}}
+    }
+}
+
+# Parâmetros de cálculo
+hours_per_month = 730
+cost_per_kwh_us = 0.12
+carbon_emission_factors = {"US-East": 0.5}
+
+# Obter a taxa de câmbio atualizada
+exchange_rate_brl = get_exchange_rate()
+
+# Calcular custos e emissões de carbono para cada tipo de instância e valor de PUE
+costs_and_emissions = {}
+for provider, instances in instances_data.items():
+    provider_data = {}
+    for instance_type, instance_data in instances.items():
+        instance_costs_and_emissions = {}
+        for pue in pue_values:
+            cost_brl, emissions = calculate_energy_cost_and_emissions(
+                pue,
+                instance_data["idle"],
+                instance_data["full_load"],
+                instance_data["usage"],
+                hours_per_month,
+                cost_per_kwh_us,
+                carbon_emission_factors["US-East"],
+                exchange_rate_brl
+            )
+            instance_costs_and_emissions[pue] = {
+                "cost": cost_brl,
+                "emissions": emissions
+            }
+        provider_data[instance_type] = instance_costs_and_emissions
+    costs_and_emissions[provider] = provider_data
+
+# Transformar os dados em DataFrame para visualização
+data_frames = []
+for provider, instances in costs_and_emissions.items():
+    for instance_type, pue_data in instances.items():
+        df = pd.DataFrame(pue_data).T
+        df['Instance Type'] = instance_type
+        df['Provider'] = provider
+        data_frames.append(df)
+
+df_all = pd.concat(data_frames)
+
+# Inicializando o aplicativo Dash
+app = dash.Dash(__name__)
+
+app.layout = html.Div([
+    html.H1("Comparação de Custos e Emissões de Carbono dos Provedores de Nuvem"),
+    
+    dcc.Graph(
+        id='emissao-carbono',
+        figure={
+            'data': [
+                go.Bar(
+                    x=df_all[(df_all['Provider'] == provider) & (df_all['Instance Type'] == instance)]['Instance Type'],
+                    y=df_all[(df_all['Provider'] == provider) & (df_all['Instance Type'] == instance)]['emissions'],
+                    name=f'{provider} - {instance}'
+                ) for provider in df_all['Provider'].unique()
+                for instance in df_all[df_all['Provider'] == provider]['Instance Type'].unique()
+            ],
+            'layout': go.Layout(
+                title='Emissões de Carbono por Tipo de Instância e PUE',
+                xaxis={'title': 'Tipo de Instância'},
+                yaxis={'title': 'Emissões de Carbono (toneladas)'},
+                barmode='group'
+            )
+        }
+    ),
+    
+    dcc.Graph(
+        id='custo-energia',
+        figure={
+            'data': [
+                go.Bar(
+                    x=df_all[(df_all['Provider'] == provider) & (df_all['Instance Type'] == instance)]['Instance Type'],
+                    y=df_all[(df_all['Provider'] == provider) & (df_all['Instance Type'] == instance)]['cost'],
+                    name=f'{provider} - {instance}'
+                ) for provider in df_all['Provider'].unique()
+                for instance in df_all[df_all['Provider'] == provider]['Instance Type'].unique()
+            ],
+            'layout': go.Layout(
+                title='Custo de Energia por Tipo de Instância e PUE',
+                xaxis={'title': 'Tipo de Instância'},
+                yaxis={'title': 'Custo de Energia (BRL)'},
+                barmode='group'
+            )
+        }
+    )
+])
+
+if __name__ == '__main__':
+    app.run_server(debug=True)
